@@ -1,6 +1,6 @@
 """Native CAP formatting, feed collection and direct EMnet multicast delivery."""
 from __future__ import annotations
-import copy,datetime as dt,hashlib,ipaddress,json,logging,math,pathlib,re,socket,sqlite3,ssl,time
+import collections,copy,datetime as dt,hashlib,ipaddress,json,logging,math,pathlib,re,socket,sqlite3,ssl,time
 import urllib.error,urllib.parse,urllib.request,xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 import emnet_protocol as em
@@ -10,6 +10,8 @@ CAP='urn:oasis:names:tc:emergency:cap:1.2'
 ATOM='http://www.w3.org/2005/Atom'
 UTC=dt.timezone.utc
 MAX_DOWNLOAD=16*1024*1024
+EXPIRED_DOCUMENTS=collections.OrderedDict()
+MAX_EXPIRED_DOCUMENTS=1024
 class FeedDocuments(list):
     failures=0
 def local(tag):return tag.rsplit('}',1)[-1]
@@ -233,6 +235,21 @@ def fetch(url,accept='application/xml'):
         if len(data)>MAX_DOWNLOAD:raise ValueError('Feed response too large')
         return data
 
+def explicitly_expired(exc):
+    """FEMA returns HTTP 403 with this message for expired CAP documents."""
+    if not isinstance(exc,urllib.error.HTTPError) or exc.code!=403:return False
+    try:
+        raw=exc.read(8193)
+        if len(raw)>8192 or b'<!DOCTYPE' in raw.upper():return False
+        try:
+            root=ET.fromstring(raw)
+            message=next((x.text or '' for x in root.iter() if local(x.tag)=='message'),'')
+        except ET.ParseError:
+            message=json.loads(raw).get('message','')
+        return bool(re.fullmatch(r'The message with id .+ has already expired\.',str(message).strip(),re.I))
+    except Exception:return False
+
+
 def documents(raw,url):
     """Expand standalone/inline CAP or Atom links into (CAP bytes, URL) pairs.
 
@@ -264,10 +281,17 @@ def documents(raw,url):
             params=urllib.parse.parse_qs(child.query)
             if 'pin' not in params:
                 link+=('&' if child.query else '?')+urllib.parse.urlencode({'pin':parent_params['pin'][0]})
+        key=hashlib.sha256(link.encode()).hexdigest()
+        if key in EXPIRED_DOCUMENTS:continue
         try:out.append((fetch(link),link))
         except Exception as exc:
+            if explicitly_expired(exc):
+                EXPIRED_DOCUMENTS[key]=None
+                if len(EXPIRED_DOCUMENTS)>MAX_EXPIRED_DOCUMENTS:EXPIRED_DOCUMENTS.popitem(last=False)
+                logging.info('Skipping expired CAP document: %s',redacted_url(link))
+                continue
             out.failures+=1
-            logging.warning('CAP retrieval failed from %s: %s',child.hostname,exc)
+            logging.warning('CAP retrieval failed from %s: %s',redacted_url(link),exc)
     return out
 
 def redacted_url(url):
