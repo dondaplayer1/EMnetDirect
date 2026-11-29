@@ -1,0 +1,14 @@
+{
+  "offline_only": true,
+  "serial": 10740,
+  "revision": 2,
+  "address": "MI.NET",
+  "description": "EMNet Receiver",
+  "callsign": "EMNET",
+  "features": {"receive_messages": true, "emergency_menu": true},
+  "reception": {
+    "enabled": true,
+    "counties": ["026005", "026015", "026021", "026023", "026025", "026027", "026077", "026149", "026159"],
+    "events": ["RWT", "DMO", "RMT", "TOR", "TOA", "SVR", "SVA", "FFW", "FFA", "FLW", "WSW", "BZW", "HWW", "SPS"]
+  }
+}

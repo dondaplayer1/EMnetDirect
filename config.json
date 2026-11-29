@@ -1,0 +1,38 @@
+{
+  "station_address": "",
+  "listen_ip": "",
+  "multicast_group": "224.7.7.7",
+  "multicast_port": 7770,
+  "author": "EMnet",
+  "timezone": "America/New_York",
+  "poll_seconds": 30,
+  "eas_audio": true,
+  "fema": {
+    "enabled": true,
+    "url": "https://apps.fema.gov/IPAWSOPEN_EAS_SERVICE/rest/feed"
+  },
+  "nws": {
+    "enabled": true,
+    "url": "https://api.weather.gov/alerts",
+    "counties": [
+      "026005",
+      "026015",
+      "026021",
+      "026023",
+      "026025",
+      "026027",
+      "026077",
+      "026149",
+      "026159"
+    ]
+  },
+  "custom_feeds": [
+    {
+      "enabled": true,
+      "url": "https://cap.example.com/IPAWSOPEN_EAS_SERVICE/rest/feed",
+      "pin": "XXXX",
+      "name": "Custom CAP",
+      "folder": "inbox"
+    }
+  ]
+}
