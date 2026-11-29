@@ -227,7 +227,7 @@ def tls_context():
 def fetch(url,accept='application/xml'):
     """Retrieve one HTTPS document with certificate verification and size limit."""
     if urllib.parse.urlsplit(url).scheme!='https':raise ValueError('Feed URLs must use HTTPS')
-    request=urllib.request.Request(url,headers={'User-Agent':'EMnetLocalCAPBridge/0.1','Accept':accept,'Cache-Control':'no-cache'})
+    request=urllib.request.Request(url,headers={'User-Agent':'EMnetDirect (https://github.com/dondaplayer1/EMnetDirect)','Accept':accept,'Cache-Control':'no-cache'})
     with urllib.request.urlopen(request,context=tls_context(),timeout=25) as response:
         data=response.read(MAX_DOWNLOAD+1)
         if len(data)>MAX_DOWNLOAD:raise ValueError('Feed response too large')
