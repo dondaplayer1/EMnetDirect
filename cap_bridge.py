@@ -306,6 +306,7 @@ def matches_weather(alert,config):
         return True
     land=[x for x in alert['ugc'] if x[:2] not in ('AM','AN','GM','LC','LE','LH','LM','LO','LS','PH','PK','PM','PS','PZ','SL')]
     if config.get('exclude_marine',True) and alert['ugc'] and not land:return False
+    if config['same_counties']==['*']:return True
     wanted={x[-5:] for x in config['same_counties']}
     matches=bool(wanted & {x[-5:] for x in alert['same']})
     if matches:return True
@@ -314,7 +315,7 @@ def matches_weather(alert,config):
     return bool(alert.get('county_index_match') and land)
 
 
-def nws_documents(source,config):
+def nws_documents(source,config,seen=None):
     """Retrieve active and recently changed county alerts, including pagination.
 
     County queries include associated forecast-zone alerts. Per-document failures
@@ -322,10 +323,11 @@ def nws_documents(source,config):
     """
     counties=[]
     for code in config['same_counties']:
+        if code=='*':continue
         state=fmt.NAMES['states'].get(code[1:3])
         if not state or state.get('marine'):raise ValueError('Unknown land county '+code)
         counties.append(state['abbreviation']+'C'+code[-3:])
-    query={'zone':','.join(counties)}
+    query=({'region_type':'land'} if config.get('exclude_marine',True) else {}) if config['same_counties']==['*'] else {'zone':','.join(counties)}
     base=source['url'].rstrip('/')
     if base.endswith('/active'):base=base[:-7]
     urls=[base+'/active?'+urllib.parse.urlencode(query),
@@ -337,7 +339,13 @@ def nws_documents(source,config):
             try:index=json.loads(fetch(url,'application/geo+json'))
             except Exception:
                 out.failures+=1;logging.exception('NWS index failed');break
-            ids.extend(x['id'] for x in index.get('features',[]) if x.get('id'))
+            for feature in index.get('features',[]):
+                ident=feature.get('id')
+                if not ident:continue
+                meta=feature.get('properties') or {}
+                identifier=meta.get('id') or urllib.parse.unquote(ident.rsplit('/',1)[-1])
+                if seen and meta.get('sender') and meta.get('sent') and seen(meta['sender'],identifier,meta['sent']):continue
+                ids.append(ident)
             url=index.get('pagination',{}).get('next')
             if url and urllib.parse.urlsplit(url).hostname!='api.weather.gov':raise ValueError('Unexpected NWS pagination host')
     for ident in dict.fromkeys(ids):
@@ -399,7 +407,10 @@ def collect(config,spool):
             url=urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query,doseq=True)))
         try:
             if source['kind']=='nws':
-                docs=nws_documents(source,config['nws'])
+                def seen(sender,identifier,sent):
+                    key=hashlib.sha256((source['folder']+'\0'+sender+'\0'+identifier+'\0'+sent).encode()).hexdigest()
+                    return db.execute('SELECT 1 FROM alerts WHERE key=?',(key,)).fetchone() is not None
+                docs=nws_documents(source,config['nws'],seen=seen)
             else:docs=documents(fetch(url,source.get('accept','application/xml')),url)
             count=0
             for raw,origin in docs:

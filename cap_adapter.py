@@ -42,7 +42,9 @@ def runtime_config(settings):
     counties=list(dict.fromkeys(settings['nws']['counties']))
     if settings['nws']['enabled']:
         if not counties:raise ValueError('Enter at least one county in nws.counties in config.json.')
+        if '*' in counties and counties!=['*']:raise ValueError('Use ["*"] alone for all-US coverage.')
         for code in counties:
+            if code=='*':continue
             if not re.fullmatch(r'0\d{5}',code) or code not in engine.fmt.NAMES['counties'] or not engine.fmt.is_land_same(code):
                 raise ValueError('Unknown land county SAME code: '+str(code))
     for i,feed in enumerate(settings.get('custom_feeds',[]),1):
