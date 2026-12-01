@@ -7,10 +7,10 @@ ROOT=pathlib.Path(__file__).resolve().parent
 CONFIG=ROOT/'config.json'
 DEFAULTS={
     'station_address':'','listen_ip':'','multicast_group':'224.7.7.7','multicast_port':7770,
-    'author':'EMnet','timezone':'America/New_York','poll_seconds':30,'eas_audio':True,
+    'author':'EMnet','timezone':'America/New_York','poll_seconds':30,'eas_audio':True,'bypass_eas_blockchannel':False,
     'fema':{'enabled':True,'url':'https://apps.fema.gov/IPAWSOPEN_EAS_SERVICE/rest/feed'},
     'nws':{'enabled':True,'url':'https://api.weather.gov/alerts',
-           'counties':['011001']},
+           'counties':['011001'],'events':['RWT', 'DMO', 'RMT', 'TOR', 'TOA', 'SVR', 'SVA', 'FFW', 'FFA', 'FLW', 'WSW', 'BZW', 'HWW', 'SPS']},
     'custom_feeds':[]
 }
 
@@ -28,6 +28,12 @@ def runtime_config(settings):
         raise ValueError('Author must be 1 to 16 ASCII characters.')
     poll=int(settings['poll_seconds'])
     if poll<30:raise ValueError('Polling interval must be at least 30 seconds.')
+    bypass=settings.get('bypass_eas_blockchannel',False)
+    if not isinstance(bypass,bool):raise ValueError('bypass_eas_blockchannel must be true or false.')
+    events=settings['nws'].get('events',['*'])
+    if not isinstance(events,list) or any(not isinstance(code,str) or (code!='*' and not re.fullmatch(r'[A-Z]{3}',code)) for code in events):
+        raise ValueError('nws.events must be a list of three-letter NationalWeatherService codes, or ["*"].')
+    if '*' in events and events!=['*']:raise ValueError('Use ["*"] alone to accept every NWS event.')
     sources=[]
     for name,key,kind,folder in [('FEMA IPAWS','fema','cap','inbox'),('NWS','nws','nws','weather')]:
         feed=settings[key]
@@ -60,8 +66,8 @@ def runtime_config(settings):
     config={'receiver':{'recipient':address,'feed_interface':settings['listen_ip'].strip(),
                        'group':settings['multicast_group'].strip(),'port':int(settings['multicast_port'])},
             'sources':sources,'native_eas':bool(settings['eas_audio']),'statuses':['Actual','Test','Exercise'],
-            'formatting':{'author':settings['author'],'timezone':settings['timezone']},
-            'poll_seconds':poll,'nws':{'same_counties':counties,'exclude_marine':True,'fetch_products':True}}
+            'formatting':{'author':settings['author'],'timezone':settings['timezone'],'bypass_eas_blockchannel':bypass},
+            'poll_seconds':poll,'nws':{'same_counties':counties,'events':events,'exclude_marine':True,'fetch_products':True}}
     engine.delivery_target(config)
     return config
 

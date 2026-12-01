@@ -24,6 +24,22 @@
       "026077",
       "026149",
       "026159"
+    ],
+    "events": [
+      "RWT",
+      "DMO",
+      "RMT",
+      "TOR",
+      "TOA",
+      "SVR",
+      "SVA",
+      "FFW",
+      "FFA",
+      "FLW",
+      "WSW",
+      "BZW",
+      "HWW",
+      "SPS"
     ]
   },
   "custom_feeds": [
@@ -34,5 +50,6 @@
       "name": "Custom CAP",
       "folder": "inbox"
     }
-  ]
+  ],
+  "bypass_eas_blockchannel": false
 }

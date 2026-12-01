@@ -41,9 +41,10 @@ def parse_cap(raw):
     if info is None:
         if value(alert,'msgType') not in ('Cancel','Ack','Error'):raise ValueError('CAP alert has no info block')
         info=ET.Element('info')
-    codes=[];same=[];ugc=[]
+    codes=[];nws_codes=[];same=[];ugc=[]
     for item in children(info,'eventCode'):
-        if value(item,'valueName').upper()=='SAME':codes.append(value(item,'value'))
+        if value(item,'valueName').strip().upper()=='SAME':codes.append(value(item,'value').strip().upper())
+        if value(item,'valueName').strip().upper()=='NATIONALWEATHERSERVICE':nws_codes.append(value(item,'value').strip().upper())
     for area in children(info,'area'):
         for geo in children(area,'geocode'):
             name=value(geo,'valueName').upper();vals=re.split(r'[,;\s]+',value(geo,'value'))
@@ -53,6 +54,7 @@ def parse_cap(raw):
     if not all(out[x] for x in ('identifier','sender','sent','status','msgType','scope')):raise ValueError('Missing required CAP fields')
     out.update({name:value(info,name) for name in ('headline','event','description','instruction','effective','onset','expires','language','senderName')})
     out.update(event_code=next((x for x in codes if re.fullmatch('[A-Z]{3}',x)),''),
+               nws_event_code=next((x for x in nws_codes if re.fullmatch('[A-Z]{3}',x)),''),
                same=list(dict.fromkeys(same)),ugc=list(dict.fromkeys(ugc)),root=root,alert=alert,info=info,raw=raw)
     return out
 
@@ -63,6 +65,30 @@ def speech(alert):
 def cmf_text(value):
     # Prevent untrusted free text from creating new CMF tag lines.
     return re.sub(r'(?m)^(A\d{5}:)',r' \1',value.replace('\r\n','\n').replace('\r','\n')).replace('\n','\r\n')
+
+def eas_blocked(params):
+    return any('EAS' in re.split(r'[,;\s]+',text.strip().upper())
+               for name,values in params.items() if name.strip().upper()=='BLOCKCHANNEL' for text in values)
+
+
+def remove_eas_blockchannel(info):
+    """Modify only the forwarded copy, preserving other blocked channels."""
+    for node in list(info):
+        if local(node.tag)!='parameter' or value(node,'valueName').strip().upper()!='BLOCKCHANNEL':continue
+        values=re.split(r'[,;\s]+',value(node,'value').strip())
+        if not any(text.upper()=='EAS' for text in values):continue
+        remaining=[text for text in values if text and text.upper()!='EAS']
+        if not remaining:info.remove(node)
+        else:
+            field=next(x for x in node if local(x.tag)=='value')
+            field.text=' '.join(remaining)
+
+
+def matches_weather_event(alert,config):
+    allowed=config.get('events',['*'])
+    code=alert.get('nws_event_code') or alert['event_code']
+    return allowed==['*'] or code in allowed
+
 
 def decoder_xml(raw, same_header='', origin='', sender='', presentation=None, message_id=None):
     """Serialize the archived EMnet EDXL/CAP layout using the same display fields.
@@ -93,6 +119,9 @@ def decoder_xml(raw, same_header='', origin='', sender='', presentation=None, me
         set_value(alert,'identifier',f"{p['sender']}_{message_id}_{stamp}")
         set_value(alert,'sender','Comlabs-Weather-server')
     if info is not None:
+        if p.get('bypass_eas_blockchannel',False):
+            for forwarded_info in alert.iter():
+                if local(forwarded_info.tag)=='info':remove_eas_blockchannel(forwarded_info)
         # Some custom feeds omit required CAP info fields. The old receiver
         # rejects such XML, then misleadingly labels the outer delivery a repeat.
         # Repair only the compatibility copy; preserve source CAP in the spool.
@@ -170,6 +199,7 @@ def package(raw:bytes,folder:str,message_id:int,recipient:str,native_eas:bool=Tr
         alert['same']=[x for x in alert['same'] if fmt.is_land_same(x)]
         alert['ugc']=[x for x in alert['ugc'] if x[:2] not in fmt.MARINE_UGC]
     p=fmt.presentation(alert,folder,formatting)
+    p['bypass_eas_blockchannel']=bool((formatting or {}).get('bypass_eas_blockchannel',False))
     template=em.read_message(em.make_bench_message(folder,message_id,recipient));header=bytearray(template['header'])
     header[9:42]=em.fixed(p['sender'],33)
     header[92:109]=em.fixed(p['author'],17)
@@ -181,7 +211,7 @@ def package(raw:bytes,folder:str,message_id:int,recipient:str,native_eas:bool=Tr
     for offset,key in ((0x134,'bulletin'),(0x138,'ugc'),(0x13c,'vtec'),(0x140,'hvtec')):
         if p[key]:strings[offset]=p[key]
     same_header='';attachments=[]
-    blocked='EAS' in [x.upper() for x in p['parameters'].get('BLOCKCHANNEL',[])]
+    blocked=eas_blocked(p['parameters']) and not p['bypass_eas_blockchannel']
     activate=native_eas and alert['msgType'] in ('Alert','Update') and alert['event_code'] and alert['same'] and not blocked and alert['event_code']!='NWS'
     if activate:
         minutes=p['minutes'];duration=f'{minutes//60:02d}{minutes%60:02d}'
@@ -418,6 +448,7 @@ def collect(config,spool):
                     alert=parse_cap(raw)
                     if source['kind']=='nws':alert['county_index_match']=True
                     if source['kind']=='nws' and not matches_weather(alert,config['nws']):continue
+                    if source['folder']=='weather' and not matches_weather_event(alert,config['nws']):continue
                     if alert['status'] not in config.get('statuses',['Actual','Test','Exercise']):continue
                     expires=parse_time(alert['expires'])
                     if expires and expires<dt.datetime.now(UTC) and alert['msgType']!='Cancel':continue
