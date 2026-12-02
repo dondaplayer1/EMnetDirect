@@ -62,21 +62,54 @@ def location_text(groups,short=False):
             pieces.append(f'the following {state} Counties:'+listed)
     return ''.join(pieces)
 
+def weather_narrative(text):
+    """Keep warning prose, excluding transport/product/geographic metadata."""
+    text=text.replace('\r\n','\n').replace('\r','\n')
+    lines=[];ugc_continuation=False
+    product=r'(?:FFW|FFS|FLW|FLS|TOR|SVR|SVS|WSW|NPW|CFW|MWW|SMW|SPS|WCN|WOU|HLS|TCV|TCP|TSU|RFW|FFA|EWW)[A-Z0-9]{3}'
+    for line in text.split('\n'):
+        row=line.strip()
+        if re.fullmatch(r'[A-Z]{4}\d{2}\s+[A-Z]{4}\s+\d{6}(?:\s+[A-Z]{3})?',row):continue
+        if re.fullmatch(product,row):continue
+        if row.startswith('/') and row.endswith('/') and re.search(r'\d{6}T\d{4}Z',row):continue
+        tokens=[token for token in row.split('-') if token]
+        has_ugc=any(re.fullmatch(r'[A-Z]{2}[CZ]\d{3}(?:>\d{3})?',token) for token in tokens)
+        if row.endswith('-') and (has_ugc or ugc_continuation) and tokens and all(
+            re.fullmatch(r'(?:[A-Z]{2}[CZ])?\d{3}(?:>\d{3})?|\d{6}',token) for token in tokens):
+            ugc_continuation=not any(re.fullmatch(r'\d{6}',token) for token in tokens)
+            continue
+        if row:ugc_continuation=False
+        lines.append(line)
+    text='\n'.join(lines).strip()
+    # Coordinates, motion vectors, forecaster IDs and trailing product sections
+    # follow these delimiters and are not part of the spoken warning narrative.
+    text=re.split(r'(?im)^\s*(?:&&|\$\$|LAT\.\.\.LON|TIME\.\.\.MOT\.\.\.LOC)(?=\s|$)',text)[0].rstrip()
+    # Match the introduction regardless of action verb or intervening blank rows.
+    intro=re.search(r'(?im)^[ \t]*The National Weather Service\b',text)
+    if intro:
+        # Preserve emergency/other meaningful headlines before the introduction.
+        headlines=re.findall(r'(?ms)^[ \t]*\.\.\..*?\.\.\.[ \t]*(?=\n|$)',text[:intro.start()])
+        text=('\n\n'.join(headlines)+'\n\n' if headlines else '')+text[intro.start():]
+    else:
+        headline=re.search(r'(?m)^[ \t]*\.\.\.',text)
+        if headline:text=text[headline.start():]
+        else:
+            # Some updates start directly with observations rather than an NWS
+            # introduction. Remove the standard office/date preamble only.
+            issuance=re.search(r'(?im)^\s*\d{1,4}(?::\d{2})?\s*(?:AM|PM)\s+[A-Z]{2,5}\s+[A-Z]{3}\s+[A-Z]{3}\s+\d{1,2}\s+\d{4}\s*$',text)
+            if issuance:text=text[issuance.end():]
+    text=re.sub(r'\A(?:000\s*\n)+','',text)
+    return text.strip()
+
+
 def legacy_weather_text(text):
     """Apply the visible native bulletin conventions to new NWS CAP/product text.
 
     Existing EMnet descriptions bypass this conversion. Preserve line boundaries,
     turn bulletin bullets/ellipses into speech punctuation, and format HHMM times.
     """
-    text=text.replace('\r\n','\n').replace('\r','\n').strip()
-    # Product text has WMO/AWIPS, UGC/VTEC and office/date headers ahead of the body.
-    match=re.search(r'(?im)^The National Weather Service[^\n]*(?:\n[^\n]*)?has issued',text)
-    if match:text=text[match.start():]
-    else:
-        # Winter/advisory products start their meaningful section with a headline.
-        match=re.search(r'(?m)^\.\.\.[^\n]+',text)
-        if match:text=text[match.start():]
-    text=re.split(r'(?m)^\s*(?:&&|\$\$|LAT\.\.\.LON)\s*',text)[0].rstrip()
+    text=weather_narrative(text)
+    if not text:return ''
     text=re.sub(r'(?m)^\*',' ',text)
     text=text.replace('...',',')
     text=re.sub(r'\b(\d{1,2})(\d{2})\s+(AM|PM)\b',lambda m:f'{int(m[1])}:{m[2]}{m[3]}',text)
@@ -114,11 +147,14 @@ def presentation(alert,folder,options=None):
     if folder=='weather':
         states='-'.join(groups) or 'US'
         subject=subject if native else f'EAS - {states} - {event_name.title()}'
-        if not native:body=legacy_weather_text(alert.get('bulletin_body') or body)
+        if not native:
+            body=legacy_weather_text(alert.get('bulletin_body') or body)
+            if not body:body=legacy_weather_text(alert['description'] or alert['headline'] or alert['event'])
         clock=end_local.strftime('%I:%M %p') if end_local.hour else end_local.strftime('00:%M %p')
         tomorrow='tomorrow at ' if end_local.date()==begin_local.date()+dt.timedelta(days=1) else ''
         prefix=f'The National Weather Service has issued A {event_name} for {location_text(groups)}, effective until {tomorrow}{clock}.'
-        tts=native_tts or (prefix+body)[:1800]
+        if native_tts and not native:native_tts=legacy_weather_text(native_tts)
+        tts=native_tts or (prefix+' '+body)[:1800]
         short=short or f'{event_name} until {clock} for {location_text(groups,True)}..'
     else:
         body=body if native else crlf(body)
