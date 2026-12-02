@@ -123,7 +123,7 @@ def main():
                 try:
                     for result in engine.collect(config,spool):
                         if result.get('error'):logging.warning('%s: %s',result['source'],result['error'])
-                        else:logging.info('%s: %s new message(s)',result['source'],result['new_messages'])
+                        else:logging.info('%s: %s new message(s), %s non-EAS skipped',result['source'],result['new_messages'],result.get('skipped_non_eas',0))
                     logging.info('Sent %s message(s)',engine.deliver(config,spool))
                 except Exception:logging.exception('Polling failed; will retry')
                 time.sleep(config['poll_seconds'])

@@ -192,6 +192,22 @@ def decoder_xml(raw, same_header='', origin='', sender='', presentation=None, me
     return text.encode('iso-8859-1',errors='xmlcharrefreplace')
 
 
+def eas_skip_reason(alert,folder,native_eas=True,formatting=None):
+    """Share the exact EAS eligibility decision between collection and packaging."""
+    options=formatting or {}
+    if not native_eas:return 'EAS audio is disabled'
+    if alert['msgType'] not in ('Alert','Update'):return 'CAP message type is not Alert or Update'
+    code=alert['event_code']
+    if not code or code=='NWS':return 'No usable SAME event code'
+    if code not in fmt.NAMES['events']:return 'SAME event is unsupported by this receiver'
+    codes=alert['same']
+    if folder=='weather' and options.get('exclude_marine',True):codes=[c for c in codes if fmt.is_land_same(c)]
+    if not codes:return 'No usable SAME locations'
+    if eas_blocked(fmt.parameters(alert['info'])) and not options.get('bypass_eas_blockchannel',False):
+        return 'CAP blocks the EAS channel'
+    return None
+
+
 def package(raw:bytes,folder:str,message_id:int,recipient:str,native_eas:bool=True,formatting=None,weather=None)->bytes:
     """Build a native-looking EEM; no network IO. Original source stays in the spool."""
     alert=parse_cap(raw);alert.update(weather or {})
@@ -211,8 +227,7 @@ def package(raw:bytes,folder:str,message_id:int,recipient:str,native_eas:bool=Tr
     for offset,key in ((0x134,'bulletin'),(0x138,'ugc'),(0x13c,'vtec'),(0x140,'hvtec')):
         if p[key]:strings[offset]=p[key]
     same_header='';attachments=[]
-    blocked=eas_blocked(p['parameters']) and not p['bypass_eas_blockchannel']
-    activate=native_eas and alert['msgType'] in ('Alert','Update') and alert['event_code'] and alert['same'] and not blocked and alert['event_code']!='NWS'
+    activate=eas_skip_reason(alert,folder,native_eas,formatting) is None
     if activate:
         minutes=p['minutes'];duration=f'{minutes//60:02d}{minutes%60:02d}'
         same_header=f"ZCZC-{p['origin']}-{alert['event_code']}-"+'-'.join(alert['same'])+f"+{duration}-{p['start'].strftime('%j%H%M')}-{p['station']}-"
@@ -442,7 +457,7 @@ def collect(config,spool):
                     return db.execute('SELECT 1 FROM alerts WHERE key=?',(key,)).fetchone() is not None
                 docs=nws_documents(source,config['nws'],seen=seen)
             else:docs=documents(fetch(url,source.get('accept','application/xml')),url)
-            count=0
+            count=0;skipped_non_eas=0
             for raw,origin in docs:
                 try:
                     alert=parse_cap(raw)
@@ -453,6 +468,12 @@ def collect(config,spool):
                     expires=parse_time(alert['expires'])
                     if expires and expires<dt.datetime.now(UTC) and alert['msgType']!='Cancel':continue
                     folder=source['folder']
+                    if folder=='weather':
+                        reason=eas_skip_reason(alert,folder,config.get('native_eas',True),config.get('formatting'))
+                        if reason:
+                            skipped_non_eas+=1
+                            logging.debug('Not forwarding %s: %s',alert['identifier'],reason)
+                            continue
                     key=hashlib.sha256((folder+'\0'+'\0'.join(alert[x] for x in ('sender','identifier','sent'))).encode()).hexdigest()
                     if db.execute('SELECT 1 FROM alerts WHERE key=?',(key,)).fetchone():continue
                     ident=db.execute('SELECT id FROM sequence').fetchone()[0]+1
@@ -473,7 +494,7 @@ def collect(config,spool):
                     db.execute('UPDATE sequence SET id=?',(ident,));db.commit();count+=1
                 except Exception:logging.exception('Could not process alert from %s',redacted_url(origin))
             failures=getattr(docs,'failures',0)
-            results.append(dict(source=source['name'],new_messages=count,
+            results.append(dict(source=source['name'],new_messages=count,skipped_non_eas=skipped_non_eas,
               error=(f'{failures} source document/index retrieval(s) failed' if failures else None)))
         except Exception as exc:
             logging.exception('Feed collection failed: %s',source['name'])
@@ -517,8 +538,20 @@ def deliver(config,spool):
             if expires and expires<time.time():
                 file.with_suffix('.expired').write_text('Expired before delivery; not transmitted.\n')
                 continue
+            sender=message['header'][9:42].split(b'\0',1)[0].decode('ascii',errors='replace')
+            folder='weather' if sender.startswith('WX.') else 'inbox'
+            metadata=file.with_suffix('.json')
+            if metadata.exists():
+                try:folder=json.loads(metadata.read_text(encoding='utf-8')).get('folder',folder)
+                except (ValueError,OSError):pass
+            if folder=='weather':
+                code=message['strings'].get(0x10c,'')
+                if not message['header'][0x109] or code=='NWS' or code not in fmt.NAMES['events']:
+                    file.with_suffix('.skipped').write_text('Not transmitted: not an enabled EAS activation package.\n')
+                    continue
             for packet in em.file_packets(raw,file.name):
                 sock.sendto(packet,target);time.sleep(0.02)
             marker.write_text(dt.datetime.now(UTC).isoformat()+' UDP packets sent; receipt not confirmed.\n')
+            if file.with_suffix('.skipped').exists():file.with_suffix('.skipped').unlink()
             count+=1
     return count
